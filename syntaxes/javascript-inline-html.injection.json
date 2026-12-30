@@ -5,13 +5,14 @@
   "patterns": [
     { "include": "#semantic-variable" },
     { "include": "#dom-property" },
+    { "include": "#semantic-assignment" },
     { "include": "#insert-adjacent-html" },
     { "include": "#explicit-marker" }
   ],
   "repository": {
     "semantic-variable": {
       "name": "meta.embedded.inline.html.variable",
-      "begin": "\\b(const|let|var)(\\s+)((?i:(?:html|template|markup|view)|[A-Za-z_$][\\w$]*(?:html|template|markup|view)[\\w$]*))(\\s*=\\s*)(`)",
+      "begin": "\\b(const|let|var)(\\s+)((?i:(?:html|template|markup|view)|[A-Za-z_$][\\w$]*(?:html|template|markup|view)[\\w$]*))(\\s*=(?!=)\\s*)(`)",
       "beginCaptures": {
         "1": { "name": "storage.type.js" },
         "3": { "name": "variable.other.readwrite.js" },
@@ -24,9 +25,23 @@
       "contentName": "meta.embedded.block.html",
       "patterns": [{ "include": "#html-content" }]
     },
+    "semantic-assignment": {
+      "name": "meta.embedded.inline.html.assignment",
+      "begin": "(?:\\b(?:this|[A-Za-z_$][\\w$]*)\\.)?\\b((?i:(?:html|template|markup|view)|[A-Za-z_$][\\w$]*(?:html|template|markup|view)[\\w$]*))(\\s*\\+?=(?!=)\\s*)(`)",
+      "beginCaptures": {
+        "1": { "name": "variable.other.readwrite.js" },
+        "3": { "name": "punctuation.definition.string.template.begin.js" }
+      },
+      "end": "(?<!\\\\)(`)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.string.template.end.js" }
+      },
+      "contentName": "meta.embedded.block.html",
+      "patterns": [{ "include": "#html-content" }]
+    },
     "dom-property": {
       "name": "meta.embedded.inline.html.dom-property",
-      "begin": "\\b([A-Za-z_$][\\w$]*(?:\\?\\.)?(?:innerHTML|outerHTML))(\\s*=\\s*)(`)",
+      "begin": "\\b([A-Za-z_$][\\w$]*(?:\\?\\.)?(?:innerHTML|outerHTML))(\\s*\\+?=(?!=)\\s*)(`)",
       "beginCaptures": {
         "1": { "name": "variable.other.property.js" },
         "3": { "name": "punctuation.definition.string.template.begin.js" }

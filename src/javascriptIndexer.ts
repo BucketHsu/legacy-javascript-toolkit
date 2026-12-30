@@ -1,7 +1,16 @@
-import * as path from "node:path";
 import * as ts from "typescript-compiler-api";
 import * as vscode from "vscode";
 import { ScriptReferenceScanner } from "./scriptReferenceScanner";
+import {
+  decodeUtf8,
+  DEFAULT_EXCLUDE_GLOBS,
+  matchesExcludeGlobs,
+  messageOf,
+  normalizeFsPath,
+  resourcePathMatches,
+  runInBatches,
+  toCombinedGlob
+} from "./utils";
 import { WebjarFile, WebjarScanner } from "./webjarScanner";
 
 const JAVASCRIPT_GLOB = "**/*.{js,jsx,ts,tsx}";
@@ -34,6 +43,8 @@ export class JavaScriptIndexer implements vscode.Disposable {
   private definitions: FunctionDefinition[] = [];
   private readonly definitionsByUri = new Map<string, FunctionDefinition[]>();
   private readonly definitionsByName = new Map<string, FunctionDefinition[]>();
+  private readonly definitionsByFullName = new Map<string, FunctionDefinition[]>();
+  private readonly sourceTypeByUri = new Map<string, FunctionSourceType>();
   private readonly scriptOrderByDocument = new Map<string, Map<string, number>>();
   private status: JavaScriptIndexStatus = {
     workspaceRoots: [],
@@ -44,6 +55,7 @@ export class JavaScriptIndexer implements vscode.Disposable {
     indexing: false
   };
   private rebuildPromise: Promise<JavaScriptIndexStatus> | undefined;
+  private rebuildVersion = 0;
   private readonly watchers: vscode.Disposable[] = [];
   private updateTimer: NodeJS.Timeout | undefined;
   private readonly pendingUpdates = new Map<string, vscode.Uri>();
@@ -90,19 +102,20 @@ export class JavaScriptIndexer implements vscode.Disposable {
 
   public findDefinitions(name: string, fullName?: string, fromUri?: vscode.Uri): FunctionDefinition[] {
     if (fullName && fullName.includes(".")) {
-      const exact = this.definitions.filter((definition) => definition.fullName === fullName);
-      if (exact.length > 0) {
-        return this.sortForDocument(exact, fromUri);
+      const exact = this.definitionsByFullName.get(fullName);
+      if (exact && exact.length > 0) {
+        return this.sortForDocument([...exact], fromUri);
       }
     }
     return this.sortForDocument([...(this.definitionsByName.get(name) ?? [])], fromUri);
   }
 
   private async performRebuild(): Promise<JavaScriptIndexStatus> {
+    const version = ++this.rebuildVersion;
     const started = Date.now();
     const configuration = vscode.workspace.getConfiguration("legacyJavaScriptToolkit");
     const maxFiles = Math.max(100, configuration.get<number>("maxFilesToIndex", 3000));
-    const excludeGlobs = configuration.get<string[]>("excludeGlobs", []);
+    const excludeGlobs = configuration.get<string[]>("excludeGlobs", DEFAULT_EXCLUDE_GLOBS);
     const exclude = toCombinedGlob(excludeGlobs);
     const projectUris: vscode.Uri[] = [];
 
@@ -146,32 +159,44 @@ export class JavaScriptIndexer implements vscode.Disposable {
     const requestedDependencyPaths = new Set(
       scriptReferences.flatMap((reference) => reference.webjarPath ? [reference.webjarPath] : [])
     );
+    const existingProjectPaths = new Set(projectUris.map((uri) => normalizeFsPath(uri.fsPath)));
     const webjarFiles = includeWebjars
       ? await this.webjarScanner.scan(
         Math.max(0, maxFiles - projectUris.length),
-        requestedDependencyPaths
+        requestedDependencyPaths,
+        existingProjectPaths
       )
       : [];
     this.rebuildScriptOrder(scriptReferences, webjarFiles);
 
     const nextByUri = new Map<string, FunctionDefinition[]>();
+    const nextSourceTypes = new Map<string, FunctionSourceType>();
     await runInBatches(projectUris, 8, async (uri) => {
       const sourceType = classifyProjectSource(uri, scriptUris);
       const parsed = await this.parseUri(uri, sourceType);
       if (parsed) {
         nextByUri.set(uri.toString(), parsed);
+        nextSourceTypes.set(uri.toString(), sourceType);
       }
     });
     await runInBatches(webjarFiles, 4, async (file) => {
       const parsed = await this.parseUri(file.uri, "webjar");
       if (parsed) {
         nextByUri.set(file.uri.toString(), parsed);
+        nextSourceTypes.set(file.uri.toString(), "webjar");
       }
     });
 
+    if (version !== this.rebuildVersion) {
+      return this.getStatus();
+    }
     this.definitionsByUri.clear();
+    this.sourceTypeByUri.clear();
     for (const [uri, values] of nextByUri) {
       this.definitionsByUri.set(uri, values);
+    }
+    for (const [uri, sourceType] of nextSourceTypes) {
+      this.sourceTypeByUri.set(uri, sourceType);
     }
     this.rebuildLookup();
     this.status = {
@@ -190,6 +215,11 @@ export class JavaScriptIndexer implements vscode.Disposable {
   }
 
   private queueUpdate(uri: vscode.Uri): void {
+    const excludeGlobs = vscode.workspace.getConfiguration("legacyJavaScriptToolkit")
+      .get<string[]>("excludeGlobs", DEFAULT_EXCLUDE_GLOBS);
+    if (matchesExcludeGlobs(vscode.workspace.asRelativePath(uri, false), excludeGlobs)) {
+      return;
+    }
     this.pendingUpdates.set(uri.toString(), uri);
     if (this.updateTimer) {
       clearTimeout(this.updateTimer);
@@ -202,22 +232,53 @@ export class JavaScriptIndexer implements vscode.Disposable {
   }
 
   private async updateFiles(uris: vscode.Uri[]): Promise<void> {
+    const version = this.rebuildVersion;
+    const excludeGlobs = vscode.workspace.getConfiguration("legacyJavaScriptToolkit")
+      .get<string[]>("excludeGlobs", DEFAULT_EXCLUDE_GLOBS);
     for (const uri of uris) {
-      const existingSourceType = this.definitionsByUri.get(uri.toString())?.[0]?.sourceType;
-      const sourceType = existingSourceType ?? (uri.path.endsWith(".d.ts") ? "typings" : "project");
+      if (matchesExcludeGlobs(vscode.workspace.asRelativePath(uri, false), excludeGlobs)) {
+        continue;
+      }
+      const key = uri.toString();
+      const sourceType = this.sourceTypeByUri.get(key) ?? (uri.path.endsWith(".d.ts") ? "typings" : "project");
       const parsed = await this.parseUri(uri, sourceType);
+      if (version !== this.rebuildVersion) {
+        return;
+      }
       if (parsed) {
-        this.definitionsByUri.set(uri.toString(), parsed);
+        this.definitionsByUri.set(key, parsed);
+        this.sourceTypeByUri.set(key, sourceType);
+      } else {
+        this.definitionsByUri.delete(key);
+        this.sourceTypeByUri.delete(key);
       }
     }
-    this.rebuildLookup();
-    this.status.functionsCount = this.definitions.length;
-    this.status.lastIndexedTime = new Date();
+    this.refreshCounts();
   }
 
   private removeFile(uri: vscode.Uri): void {
-    this.definitionsByUri.delete(uri.toString());
+    const key = uri.toString();
+    const removedDefinitions = this.definitionsByUri.delete(key);
+    const removedSourceType = this.sourceTypeByUri.delete(key);
+    if (!removedDefinitions && !removedSourceType) {
+      return;
+    }
+    this.refreshCounts();
+  }
+
+  private refreshCounts(): void {
     this.rebuildLookup();
+    let projectFiles = 0;
+    let webjarFiles = 0;
+    for (const sourceType of this.sourceTypeByUri.values()) {
+      if (sourceType === "webjar") {
+        webjarFiles += 1;
+      } else {
+        projectFiles += 1;
+      }
+    }
+    this.status.jsFilesCount = projectFiles;
+    this.status.webjarFilesCount = webjarFiles;
     this.status.functionsCount = this.definitions.length;
     this.status.lastIndexedTime = new Date();
   }
@@ -225,10 +286,14 @@ export class JavaScriptIndexer implements vscode.Disposable {
   private rebuildLookup(): void {
     this.definitions = [...this.definitionsByUri.values()].flat();
     this.definitionsByName.clear();
+    this.definitionsByFullName.clear();
     for (const definition of this.definitions) {
-      const values = this.definitionsByName.get(definition.name) ?? [];
-      values.push(definition);
-      this.definitionsByName.set(definition.name, values);
+      const byName = this.definitionsByName.get(definition.name) ?? [];
+      byName.push(definition);
+      this.definitionsByName.set(definition.name, byName);
+      const byFullName = this.definitionsByFullName.get(definition.fullName) ?? [];
+      byFullName.push(definition);
+      this.definitionsByFullName.set(definition.fullName, byFullName);
     }
   }
 
@@ -240,13 +305,15 @@ export class JavaScriptIndexer implements vscode.Disposable {
     for (const reference of references) {
       let target = reference.resolvedUri;
       if (!target && reference.webjarPath) {
-        target = webjarFiles.find((file) => webjarReferenceMatches(reference.webjarPath ?? "", file.webjarPath))?.uri;
+        target = webjarFiles.find((file) => resourcePathMatches(reference.webjarPath ?? "", file.webjarPath))?.uri;
       }
       if (!target) {
         continue;
       }
       const order = this.scriptOrderByDocument.get(reference.documentUri.toString()) ?? new Map<string, number>();
-      order.set(target.toString(), reference.order);
+      if (!order.has(target.toString())) {
+        order.set(target.toString(), reference.order);
+      }
       this.scriptOrderByDocument.set(reference.documentUri.toString(), order);
     }
   }
@@ -273,10 +340,7 @@ export class JavaScriptIndexer implements vscode.Disposable {
         this.output.appendLine(`警告：略過超過 2 MB 的 JavaScript 檔案：${uri.fsPath}`);
         return [];
       }
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      if (text.includes("\u0000")) {
-        throw new Error("檔案含有 NUL 字元，可能不是 UTF-8");
-      }
+      const text = decodeUtf8(bytes);
       return parseFunctionDefinitions(uri, text, sourceType);
     } catch (error) {
       this.output.appendLine(`警告：略過無法讀取或解析的檔案：${uri.fsPath}（${messageOf(error)}）`);
@@ -342,6 +406,14 @@ export function parseFunctionDefinitions(
       const prefix = methodOwnerName(node, sourceFile);
       addDefinition(name, prefix ? `${prefix}.${name}` : name, node, node.name, node.parameters, node);
     } else if (
+      ts.isPropertyDeclaration(node) &&
+      node.name &&
+      isFunctionLikeInitializer(node.initializer)
+    ) {
+      const name = propertyName(node.name, sourceFile);
+      const prefix = classOwnerName(node.parent);
+      addDefinition(name, prefix ? `${prefix}.${name}` : name, node, node.name, node.initializer.parameters, node);
+    } else if (
       ts.isPropertyAssignment(node) &&
       node.name &&
       isFunctionLikeInitializer(node.initializer)
@@ -360,6 +432,13 @@ function isFunctionLikeInitializer(
   node: ts.Expression | undefined
 ): node is ts.FunctionExpression | ts.ArrowFunction {
   return Boolean(node && (ts.isFunctionExpression(node) || ts.isArrowFunction(node)));
+}
+
+function classOwnerName(node: ts.Node): string {
+  if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+    return node.name?.text ?? "";
+  }
+  return "";
 }
 
 function methodOwnerName(node: ts.MethodDeclaration, sourceFile: ts.SourceFile): string {
@@ -487,20 +566,6 @@ function classifyProjectSource(uri: vscode.Uri, scriptUris: Set<string>): Functi
   return "project";
 }
 
-function webjarReferenceMatches(reference: string, candidate: string): boolean {
-  const expected = reference.replace(/^\/+/, "").split("/");
-  const actual = candidate.replace(/^\/+/, "").split("/");
-  if (expected.join("/") === actual.join("/")) {
-    return true;
-  }
-  if (expected.length < 3 || actual.length < expected.length) {
-    return false;
-  }
-  return expected[0] === actual[0] &&
-    expected[1] === actual[1] &&
-    actual.slice(-(expected.length - 2)).join("/") === expected.slice(2).join("/");
-}
-
 function sourcePriority(sourceType: FunctionSourceType): number {
   switch (sourceType) {
     case "script-src": return 0;
@@ -509,22 +574,4 @@ function sourcePriority(sourceType: FunctionSourceType): number {
     case "generated": return 3;
     case "webjar": return 4;
   }
-}
-
-function toCombinedGlob(patterns: string[]): string | undefined {
-  const valid = patterns.map((pattern) => pattern.trim()).filter(Boolean);
-  if (valid.length === 0) {
-    return undefined;
-  }
-  return valid.length === 1 ? valid[0] : `{${valid.join(",")}}`;
-}
-
-async function runInBatches<T>(items: T[], size: number, task: (item: T) => Promise<void>): Promise<void> {
-  for (let index = 0; index < items.length; index += size) {
-    await Promise.all(items.slice(index, index + size).map(task));
-  }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

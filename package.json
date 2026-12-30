@@ -2,7 +2,7 @@
   "name": "legacy-javascript-toolkit",
   "displayName": "Legacy JavaScript Toolkit",
   "description": "Improve legacy JavaScript development with inline HTML highlighting, function and CSS class navigation, Maven resource indexing, and safe jsconfig.json assistance.",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "publisher": "BucketHsu",
   "license": "MIT",
   "repository": {
@@ -44,8 +44,8 @@
   ],
   "main": "./out/extension.js",
   "scripts": {
-    "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./",
+    "compile": "node ./node_modules/typescript/bin/tsc -p ./",
+    "watch": "node ./node_modules/typescript/bin/tsc -watch -p ./",
     "test": "npm run compile && node test/indexer.test.js",
     "package": "vsce package",
     "vscode:prepublish": "npm run compile"
@@ -110,7 +110,7 @@
         "legacyJavaScriptToolkit.enableInlineHtmlHighlight": {
           "type": "boolean",
           "default": true,
-          "description": "Enable inline HTML syntax highlighting in JavaScript and TypeScript template literals. Reload the window after changing this setting."
+          "description": "Preference flag for inline HTML syntax highlighting. VS Code loads TextMate grammars statically, so fully disabling inline HTML highlighting requires disabling the extension."
         },
         "legacyJavaScriptToolkit.enableNavigation": {
           "type": "boolean",

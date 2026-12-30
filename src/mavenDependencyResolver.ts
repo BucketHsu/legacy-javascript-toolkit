@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { isResourceArtifactId, messageOf, toCombinedGlob } from "./utils";
 
 const MAX_MAVEN_ARTIFACTS = 600;
 
@@ -108,10 +109,13 @@ export class MavenDependencyResolver {
 
   private async findWorkspacePoms(): Promise<string[]> {
     const result: string[] = [];
+    const excludeGlobs = vscode.workspace.getConfiguration("legacyJavaScriptToolkit")
+      .get<string[]>("excludeGlobs", ["**/target/**", "**/node_modules/**", "**/.git/**"]);
+    const exclude = toCombinedGlob(excludeGlobs) ?? "{**/target/**,**/node_modules/**,**/.git/**}";
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
       const poms = await vscode.workspace.findFiles(
         new vscode.RelativePattern(folder, "**/pom.xml"),
-        "{**/target/**,**/node_modules/**,**/.git/**}",
+        exclude,
         300
       );
       result.push(...poms.map((uri) => uri.fsPath));
@@ -144,7 +148,7 @@ export class MavenDependencyResolver {
 
     const settingsPath = path.join(os.homedir(), ".m2", "settings.xml");
     const settings = await readTextIfExists(settingsPath);
-    const settingsRepository = settings ? tagValue(settings, "localRepository") : undefined;
+    const settingsRepository = settings ? extractLocalRepositoryFromSettings(settings) : undefined;
     return settingsRepository
       ? expandHomeAndEnvironment(settingsRepository)
       : path.join(os.homedir(), ".m2", "repository");
@@ -258,8 +262,13 @@ export function parseRawPom(xml: string, filePath = "pom.xml"): RawPom {
   }
 
   const managementBlock = blockValue(xml, "dependencyManagement") ?? "";
-  const xmlWithoutManagement = xml.replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/gi, "");
-  const dependenciesBlock = blockValue(xmlWithoutManagement, "dependencies") ?? "";
+  // Strip non-root dependency containers before reading project-level dependencies.
+  const xmlForDependencies = xml
+    .replace(/<profiles>[\s\S]*?<\/profiles>/gi, "")
+    .replace(/<build>[\s\S]*?<\/build>/gi, "")
+    .replace(/<reporting>[\s\S]*?<\/reporting>/gi, "")
+    .replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/gi, "");
+  const dependenciesBlock = blockValue(xmlForDependencies, "dependencies") ?? "";
   return {
     filePath,
     groupId: tagValue(header, "groupId"),
@@ -391,7 +400,7 @@ function shouldFollowDependency(dependency: RawDependency, resourceGroups: Set<s
 function isResourceHint(dependency: Pick<MavenCoordinate, "groupId" | "artifactId">): boolean {
   return dependency.groupId === "org.webjars" ||
     dependency.groupId === "org.webjars.npm" ||
-    /(?:^|[-_.])(frontend|webapp|webjar|assets|static|ui|react|theme)(?:[-_.]|$)/i.test(dependency.artifactId);
+    isResourceArtifactId(dependency.artifactId);
 }
 
 /**
@@ -407,7 +416,7 @@ function managedResourceCandidates(dependencies: Map<string, string>): RawDepend
     if (separator <= 0) continue;
     const groupId = key.slice(0, separator);
     const artifactId = key.slice(separator + 1);
-    if (!/(?:^|[-_.])(frontend|assets|static|theme)(?:[-_.]|$)/i.test(artifactId)) continue;
+    if (!isResourceArtifactId(artifactId)) continue;
     candidates.push({ groupId, artifactId, version });
   }
   return candidates;
@@ -421,13 +430,36 @@ function coordinateKey(coordinate: MavenCoordinate): string {
   return `${coordinate.groupId}:${coordinate.artifactId}:${coordinate.version}`;
 }
 
-function selectSnapshotFile(entries: string[], prefix: string, extension: string, directory: string): string | undefined {
+export function extractLocalRepositoryFromSettings(xml: string): string | undefined {
+  return tagValue(stripComments(xml), "localRepository");
+}
+
+export function selectSnapshotFile(
+  entries: string[],
+  prefix: string,
+  extension: string,
+  directory: string
+): string | undefined {
   const candidates = entries.filter((entry) =>
     entry.startsWith(prefix) &&
     entry.endsWith(extension) &&
     !/(?:-sources|-javadoc|-tests|-frontend-sources)\.(?:jar|pom)$/i.test(entry)
-  ).sort().reverse();
+  ).sort((left, right) => compareSnapshotNames(right, left));
   return candidates[0] ? path.join(directory, candidates[0]) : undefined;
+}
+
+function compareSnapshotNames(left: string, right: string): number {
+  const pattern = /-(\d{8}\.\d{6})-(\d+)\.[^.]+$/;
+  const leftMatch = pattern.exec(left);
+  const rightMatch = pattern.exec(right);
+  if (leftMatch && rightMatch) {
+    const timestampDiff = leftMatch[1].localeCompare(rightMatch[1]);
+    if (timestampDiff !== 0) {
+      return timestampDiff;
+    }
+    return Number(leftMatch[2]) - Number(rightMatch[2]);
+  }
+  return left.localeCompare(right);
 }
 
 function blockValue(xml: string, name: string): string | undefined {
@@ -478,8 +510,4 @@ async function fileExists(filePath: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

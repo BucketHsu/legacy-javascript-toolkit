@@ -22,11 +22,11 @@ npm ci               # 依 package-lock.json 安裝依賴
 npm run compile      # tsc -p ./，編譯 src/ 至 out/
 npm run watch        # 監聽模式編譯
 npm test             # 先執行 npm run compile，再執行 node test/indexer.test.js
-npm run package      # 透過 vsce package 打包 VSIX（vscode:prepublish 會先編譯）
+npm run package      # 執行 scripts/package-vsix.mjs，打包 VSIX 至 artifacts/（vscode:prepublish 會先編譯）
 ```
 
 - 在 VS Code 開啟專案資料夾後，按 `F5` 可啟動 Extension Development Host。
-- `out/` 與 `*.vsix` 已列於 `.gitignore`，請勿提交產物。
+- `out/`、`artifacts/` 與 `*.vsix` 已列於 `.gitignore`，請勿提交產物。
 - `.github/workflows/ci.yml` 在 Node.js 20 環境執行 `npm ci`、`npm test` 與 `npm run package`。
 
 ## 專案結構與模組職責
@@ -51,6 +51,7 @@ npm run package      # 透過 vsce package 打包 VSIX（vscode:prepublish 會�
 | `src/jsconfigUpdater.ts` | 使用 `jsonc-parser` 保留註解、尾端逗號與既有設定；只補入缺少的 `include`/`exclude` 與不存在的 `compilerOptions`，並僅移除舊版產生的 `"baseUrl": "."` |
 | `syntaxes/javascript-inline-html.injection.json` | TextMate grammar injection（`inline.legacy-javascript-html`），注入 `source.js`/`source.jsx`/`source.ts`/`source.tsx`；支援變數名含 `html`/`template`/`markup`/`view`、`innerHTML`/`outerHTML`、`insertAdjacentHTML` 第二參數與 `/*html*/` marker |
 | `test/indexer.test.js` | 以 `node:assert/strict` 與 `Module._load` mock `vscode`，直接載入 `out/*.js` 驗證索引、CSS class、script/stylesheet 掃描、`jsconfig` 更新與 Maven 解析 |
+| `scripts/package-vsix.mjs` | 透過 `@vscode/vsce` 的 `createVSIX` 將打包成品輸出至 `artifacts/<name>-<version>.vsix` |
 | `.vscodeignore` | VSIX 打包排除規則 |
 | `README.md` / `README.en.md` / `CHANGELOG.md` | 中英文說明文件與變更紀錄 |
 

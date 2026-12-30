@@ -3,7 +3,8 @@
 ## 0.0.9
 
 - Invoke the TypeScript 7 compiler directly for `compile` and `watch` scripts instead of being shadowed by `typescript-compiler-api`.
-- Trim unused files under `node_modules/typescript-compiler-api` and exclude `AGENTS.md` in `.vscodeignore` to significantly reduce VSIX size.
+- Trim unused files under `node_modules/typescript-compiler-api` and exclude `AGENTS.md`, `artifacts/`, and `scripts/` in `.vscodeignore` to significantly reduce VSIX size.
+- Output packaged VSIX artifacts to `artifacts/` via `scripts/package-vsix.mjs` and ignore `artifacts/` in `.gitignore`.
 - Run `npm test` in GitHub Actions CI.
 - Deduplicate `target/classes` frontend outputs against existing workspace source files under `src/main/resources`.
 - Respect `excludeGlobs` during incremental file watcher updates, remove stale index entries on read/parse failures, keep project/dependency file counts accurate, guard against overlapping rebuilds, and add 500 ms debounce for CSS updates.

@@ -2,6 +2,8 @@
 .gitignore
 .vscode/**
 AGENTS.md
+artifacts/**
+scripts/**
 src/**
 test/**
 tsconfig.json

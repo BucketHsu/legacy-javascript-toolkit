@@ -208,7 +208,7 @@ TextMate grammar contribution 目前無法由 extension runtime 動態卸載；�
 從 VSIX 安裝：
 
 ```bash
-code --install-extension legacy-javascript-toolkit-0.0.9.vsix
+code --install-extension artifacts/legacy-javascript-toolkit-0.0.9.vsix
 ```
 
 也可以在 VS Code 的 Extensions 檢視中，使用 `Install from VSIX...`。
@@ -234,7 +234,7 @@ npm run watch
 npm run package
 ```
 
-成功後會在專案根目錄產生 `legacy-javascript-toolkit-0.0.9.vsix`。
+成功後會在 `artifacts/` 目錄產生 `artifacts/legacy-javascript-toolkit-0.0.9.vsix`。
 
 ## 已知限制
 

@@ -108,7 +108,7 @@ VS Code loads TextMate contributions statically, so the grammar cannot currently
 ## Installation
 
 ```bash
-code --install-extension legacy-javascript-toolkit-0.0.9.vsix
+code --install-extension artifacts/legacy-javascript-toolkit-0.0.9.vsix
 ```
 
 You can also use `Install from VSIX...` in the Extensions view.
@@ -130,6 +130,8 @@ Press `F5` in VS Code to launch an Extension Development Host.
 ```bash
 npm run package
 ```
+
+The packaged file is written to `artifacts/legacy-javascript-toolkit-0.0.9.vsix`.
 
 ## Known limitations
 

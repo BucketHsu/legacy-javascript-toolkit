@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.9
+
+- Invoke the TypeScript 7 compiler directly for `compile` and `watch` scripts instead of being shadowed by `typescript-compiler-api`.
+- Trim unused files under `node_modules/typescript-compiler-api` and exclude `AGENTS.md`, `artifacts/`, and `scripts/` in `.vscodeignore` to significantly reduce VSIX size.
+- Output packaged VSIX artifacts to `artifacts/` via `scripts/package-vsix.mjs` and ignore `artifacts/` in `.gitignore`.
+- Run `npm test` in GitHub Actions CI.
+- Deduplicate `target/classes` frontend outputs against existing workspace source files under `src/main/resources`.
+- Respect `excludeGlobs` during incremental file watcher updates, remove stale index entries on read/parse failures, keep project/dependency file counts accurate, guard against overlapping rebuilds, and add 500 ms debounce for CSS updates.
+- Add O(1) qualified-name lookup and index class field arrow/function properties in `JavaScriptIndexer`.
+- Avoid triggering JavaScript function navigation or hover on HTML comments, tag names, class attributes, and single-line JS comments.
+- Support JSP context-path expressions, `<c:url>`, parameterized static Thymeleaf URLs, context-path prefix fallback, HTML comment stripping, `excludeGlobs`, 2 MB document size guards, and per-scan `findFiles` caching in script and stylesheet scanners.
+- Expand CSS class recognition to support multi-line attributes and DOM calls, balanced parentheses, `th:class`/`th:classappend`, jQuery `.addClass`/`.removeClass`/`.toggleClass`/`.hasClass`/`jQuery(...)`, `className =`/`+=`, and accurate nested dynamic expression checks.
+- Fix CSS `ruleText` capturing leading comments and avoid partial matching of escaped CSS selectors.
+- Improve Maven and WebJar scanning: strip comments in `~/.m2/settings.xml`, exclude `<build>`/`<profiles>`/`<reporting>` when reading project dependencies, unify resource artifact matching, fix numeric SNAPSHOT ordering, reuse fresh cached JAR extractions, avoid losing all dependency JS when one static script path is unresolved, and support case-insensitive WebJar matching plus safe `..` segment checks.
+- Extend inline HTML highlighting for semantic variable reassignments, `+=` concatenations, and `innerHTML +=` / `outerHTML +=`.
+- Display CSS index timestamps/state and `tsconfig.json` status in `Show JavaScript and CSS Index Status`, detect `build.gradle.kts`, and align the `enableInlineHtmlHighlight` setting description with actual VS Code behavior.
+
+## 0.0.8
+
+- Move the AST parser dependency to `typescript-compiler-api` (TypeScript 6) and add TypeScript 7 as a devDependency.
+
 ## 0.0.7
 
 - Add CSS class Go to Definition, Peek Definition, and Hover support for HTML and JSP.

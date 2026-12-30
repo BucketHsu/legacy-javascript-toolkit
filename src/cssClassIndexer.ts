@@ -1,5 +1,14 @@
 import * as vscode from "vscode";
 import { StylesheetReferenceScanner } from "./stylesheetReferenceScanner";
+import {
+  decodeUtf8,
+  DEFAULT_EXCLUDE_GLOBS,
+  matchesExcludeGlobs,
+  messageOf,
+  normalizeFsPath,
+  runInBatches,
+  toCombinedGlob
+} from "./utils";
 import { WebjarScanner } from "./webjarScanner";
 
 const STYLESHEET_GLOB = "**/*.css";
@@ -28,8 +37,12 @@ export interface CssClassIndexStatus {
 export class CssClassIndexer implements vscode.Disposable {
   private readonly definitionsByUri = new Map<string, CssClassDefinition[]>();
   private readonly definitionsByName = new Map<string, CssClassDefinition[]>();
+  private readonly sourceTypeByUri = new Map<string, CssClassSourceType>();
   private readonly watchers: vscode.Disposable[] = [];
+  private readonly pendingUpdates = new Map<string, vscode.Uri>();
+  private updateTimer?: NodeJS.Timeout;
   private rebuildPromise?: Promise<CssClassIndexStatus>;
+  private rebuildVersion = 0;
   private status: CssClassIndexStatus = {
     cssFilesCount: 0,
     classesCount: 0,
@@ -46,13 +59,14 @@ export class CssClassIndexer implements vscode.Disposable {
     const watcher = vscode.workspace.createFileSystemWatcher(STYLESHEET_GLOB);
     this.watchers.push(
       watcher,
-      watcher.onDidCreate((uri) => void this.updateFile(uri)),
-      watcher.onDidChange((uri) => void this.updateFile(uri)),
+      watcher.onDidCreate((uri) => this.queueUpdate(uri)),
+      watcher.onDidChange((uri) => this.queueUpdate(uri)),
       watcher.onDidDelete((uri) => this.removeFile(uri))
     );
   }
 
   public dispose(): void {
+    if (this.updateTimer) clearTimeout(this.updateTimer);
     for (const watcher of this.watchers) watcher.dispose();
   }
 
@@ -78,10 +92,12 @@ export class CssClassIndexer implements vscode.Disposable {
   }
 
   private async performRebuild(): Promise<CssClassIndexStatus> {
+    const version = ++this.rebuildVersion;
     const started = Date.now();
     const configuration = vscode.workspace.getConfiguration("legacyJavaScriptToolkit");
     const maxFiles = Math.max(50, configuration.get<number>("maxStylesheetFilesToIndex", 1500));
-    const exclude = toCombinedGlob(configuration.get<string[]>("excludeGlobs", []));
+    const excludeGlobs = configuration.get<string[]>("excludeGlobs", DEFAULT_EXCLUDE_GLOBS);
+    const exclude = toCombinedGlob(excludeGlobs);
     const projectUris: vscode.Uri[] = [];
     this.status = { cssFilesCount: 0, classesCount: 0, dependencyFilesCount: 0, truncated: false, indexing: true };
     this.output.appendLine("開始建立 CSS class index。");
@@ -109,23 +125,40 @@ export class CssClassIndexer implements vscode.Disposable {
       references.flatMap((reference) => reference.dependencyPath ? [reference.dependencyPath] : [])
     );
     const includeDependencies = configuration.get<boolean>("includeWebjars", true);
+    const existingProjectPaths = new Set(projectUris.map((uri) => normalizeFsPath(uri.fsPath)));
     const dependencyFiles = includeDependencies
-      ? await this.webjarScanner.scanStylesheets(Math.max(0, maxFiles - projectUris.length), requestedPaths)
+      ? await this.webjarScanner.scanStylesheets(
+        Math.max(0, maxFiles - projectUris.length),
+        requestedPaths,
+        existingProjectPaths
+      )
       : [];
 
     const nextByUri = new Map<string, CssClassDefinition[]>();
+    const nextSourceTypes = new Map<string, CssClassSourceType>();
     await runInBatches(projectUris, 8, async (uri) => {
       const sourceType: CssClassSourceType = referencedUris.has(uri.toString()) ? "stylesheet-src" : "project";
       const parsed = await this.parseUri(uri, sourceType);
-      if (parsed) nextByUri.set(uri.toString(), parsed);
+      if (parsed) {
+        nextByUri.set(uri.toString(), parsed);
+        nextSourceTypes.set(uri.toString(), sourceType);
+      }
     });
     await runInBatches(dependencyFiles, 4, async (file) => {
       const parsed = await this.parseUri(file.uri, "dependency");
-      if (parsed) nextByUri.set(file.uri.toString(), parsed);
+      if (parsed) {
+        nextByUri.set(file.uri.toString(), parsed);
+        nextSourceTypes.set(file.uri.toString(), "dependency");
+      }
     });
 
+    if (version !== this.rebuildVersion) {
+      return this.getStatus();
+    }
     this.definitionsByUri.clear();
+    this.sourceTypeByUri.clear();
     for (const [uri, definitions] of nextByUri) this.definitionsByUri.set(uri, definitions);
+    for (const [uri, sourceType] of nextSourceTypes) this.sourceTypeByUri.set(uri, sourceType);
     this.rebuildLookup();
     this.status = {
       cssFilesCount: projectUris.length,
@@ -142,19 +175,60 @@ export class CssClassIndexer implements vscode.Disposable {
     return this.getStatus();
   }
 
-  private async updateFile(uri: vscode.Uri): Promise<void> {
-    const sourceType = this.definitionsByUri.get(uri.toString())?.[0]?.sourceType ?? "project";
-    const parsed = await this.parseUri(uri, sourceType);
-    if (parsed) this.definitionsByUri.set(uri.toString(), parsed);
-    this.rebuildLookup();
-    this.status.classesCount = [...this.definitionsByUri.values()].reduce((count, values) => count + values.length, 0);
-    this.status.lastIndexedTime = new Date();
+  private queueUpdate(uri: vscode.Uri): void {
+    const excludeGlobs = vscode.workspace.getConfiguration("legacyJavaScriptToolkit")
+      .get<string[]>("excludeGlobs", DEFAULT_EXCLUDE_GLOBS);
+    if (matchesExcludeGlobs(vscode.workspace.asRelativePath(uri, false), excludeGlobs)) return;
+    this.pendingUpdates.set(uri.toString(), uri);
+    if (this.updateTimer) clearTimeout(this.updateTimer);
+    this.updateTimer = setTimeout(() => {
+      const updates = [...this.pendingUpdates.values()];
+      this.pendingUpdates.clear();
+      void this.updateFiles(updates);
+    }, 500);
+  }
+
+  private async updateFiles(uris: vscode.Uri[]): Promise<void> {
+    const version = this.rebuildVersion;
+    const excludeGlobs = vscode.workspace.getConfiguration("legacyJavaScriptToolkit")
+      .get<string[]>("excludeGlobs", DEFAULT_EXCLUDE_GLOBS);
+    for (const uri of uris) {
+      if (matchesExcludeGlobs(vscode.workspace.asRelativePath(uri, false), excludeGlobs)) continue;
+      const key = uri.toString();
+      const sourceType = this.sourceTypeByUri.get(key) ?? "project";
+      const parsed = await this.parseUri(uri, sourceType);
+      if (version !== this.rebuildVersion) return;
+      if (parsed) {
+        this.definitionsByUri.set(key, parsed);
+        this.sourceTypeByUri.set(key, sourceType);
+      } else {
+        this.definitionsByUri.delete(key);
+        this.sourceTypeByUri.delete(key);
+      }
+    }
+    this.refreshCounts();
   }
 
   private removeFile(uri: vscode.Uri): void {
-    this.definitionsByUri.delete(uri.toString());
+    const key = uri.toString();
+    const removedDefinitions = this.definitionsByUri.delete(key);
+    const removedSourceType = this.sourceTypeByUri.delete(key);
+    if (!removedDefinitions && !removedSourceType) return;
+    this.refreshCounts();
+  }
+
+  private refreshCounts(): void {
     this.rebuildLookup();
-    this.status.classesCount = [...this.definitionsByUri.values()].reduce((count, values) => count + values.length, 0);
+    let cssFilesCount = 0;
+    let dependencyFilesCount = 0;
+    for (const sourceType of this.sourceTypeByUri.values()) {
+      if (sourceType === "dependency") dependencyFilesCount += 1;
+      else cssFilesCount += 1;
+    }
+    const classesCount = [...this.definitionsByUri.values()].reduce((count, values) => count + values.length, 0);
+    this.status.cssFilesCount = cssFilesCount;
+    this.status.dependencyFilesCount = dependencyFilesCount;
+    this.status.classesCount = classesCount;
     this.status.lastIndexedTime = new Date();
   }
 
@@ -177,8 +251,7 @@ export class CssClassIndexer implements vscode.Disposable {
         this.output.appendLine(`警告：略過超過 2 MB 的 CSS 檔案：${uri.fsPath}`);
         return [];
       }
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      if (text.includes("\u0000")) throw new Error("檔案含有 NUL 字元，可能不是 UTF-8");
+      const text = decodeUtf8(bytes);
       return parseCssClassDefinitions(uri, text, sourceType);
     } catch (error) {
       this.output.appendLine(`警告：略過無法讀取或解析的 CSS：${uri.fsPath}（${messageOf(error)}）`);
@@ -216,11 +289,11 @@ export function parseCssClassDefinitions(
 
       const close = findMatchingBrace(text, index, end);
       if (close < 0) break;
-      const preludeStart = skipWhitespace(text, statementStart, index);
+      const preludeStart = skipLeadingTriviaAndWhitespace(text, statementStart, index);
       const prelude = text.slice(preludeStart, index);
       if (prelude && !prelude.trimStart().startsWith("@")) {
         const maskedPrelude = maskCssTrivia(prelude);
-        const classPattern = /(?<!\\)\.(-?[_a-zA-Z][\w-]*)/g;
+        const classPattern = /(?<!\\)\.(-?[_a-zA-Z][\w-]*)(?![\w-]|\\)/g;
         let match: RegExpExecArray | null;
         while ((match = classPattern.exec(maskedPrelude)) !== null) {
           const name = match[1];
@@ -294,9 +367,20 @@ function maskCssTrivia(value: string): string {
   return result.join("");
 }
 
-function skipWhitespace(text: string, start: number, end: number): number {
+function skipLeadingTriviaAndWhitespace(text: string, start: number, end: number): number {
   let index = start;
-  while (index < end && /\s/.test(text[index])) index += 1;
+  while (index < end) {
+    if (/\s/.test(text[index])) {
+      index += 1;
+      continue;
+    }
+    if (text.startsWith("/*", index)) {
+      const close = text.indexOf("*/", index + 2);
+      index = close < 0 || close + 2 > end ? end : close + 2;
+      continue;
+    }
+    break;
+  }
   return index;
 }
 
@@ -330,20 +414,4 @@ function sourcePriority(sourceType: CssClassSourceType): number {
   if (sourceType === "stylesheet-src") return 0;
   if (sourceType === "project") return 1;
   return 2;
-}
-
-function toCombinedGlob(patterns: string[]): string | undefined {
-  const valid = patterns.map((pattern) => pattern.trim()).filter(Boolean);
-  if (valid.length === 0) return undefined;
-  return valid.length === 1 ? valid[0] : `{${valid.join(",")}}`;
-}
-
-async function runInBatches<T>(items: T[], size: number, task: (item: T) => Promise<void>): Promise<void> {
-  for (let index = 0; index < items.length; index += size) {
-    await Promise.all(items.slice(index, index + size).map(task));
-  }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

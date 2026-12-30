@@ -18,6 +18,8 @@ Legacy JavaScript Toolkit 是為 Java / Spring Boot / 傳統 Java Web 專案設�
 
 0.0.7 新增 CSS class 導覽，可從 HTML、JSP 與常見 JavaScript DOM API 的 class 名稱移動到專案或 Maven dependency 中的 CSS 定義，Hover 時可直接查看規則內容。
 
+0.0.9 修正 `target/classes` 重複索引與增量更新問題，擴充 JSP contextPath／`<c:url>`／Thymeleaf 參數網址／jQuery class API／`html +=` 支援，縮小 VSIX 體積並修正 TypeScript 7 編譯與 CI 測試。
+
 ## 適合的專案類型
 
 - Spring Boot 的 `src/main/resources/static`、`public` 與 `META-INF/resources`
@@ -49,6 +51,7 @@ DOM HTML 屬性與 API：
 element.innerHTML = `<div>${message}</div>`;
 element?.outerHTML = `<section>${title}</section>`;
 element.insertAdjacentHTML("beforeend", `<li>${item.name}</li>`);
+html += `<tr><td>${row}</td></tr>`;
 ```
 
 ### 明確標記
@@ -111,12 +114,14 @@ CSS class 索引支援專案 `.css`、`target/classes` 前端資產，以及 HTM
 element.classList.add("active");
 element.classList.toggle("hidden");
 element.setAttribute("class", "card selected");
+element.className += " active";
+$("#panel").addClass("open");
 document.getElementsByClassName("card");
 document.querySelector(".card");
 element.closest(".panel");
 ```
 
-為避免誤判，一般 JavaScript 字串不會被視為 class。JSP EL、scriptlet 或 JavaScript expression 內動態產生的 class 名稱也不會強行解析。
+亦支援跨行 `class` 屬性與 DOM 呼叫、Thymeleaf `th:class`／`th:classappend` 以及 `jQuery(...)`。為避免誤判，一般 JavaScript 字串不會被視為 class。JSP EL、scriptlet 或 JavaScript expression 內動態產生的 class 名稱也不會強行解析。
 
 ## jsconfig.json 輔助功能
 
@@ -185,7 +190,7 @@ Maven local repository 依序取自：
 
 | 設定 | 預設值 | 說明 |
 | --- | --- | --- |
-| `legacyJavaScriptToolkit.enableInlineHtmlHighlight` | `true` | Inline HTML 高亮偏好；TextMate contribution 由 VS Code 載入，變更後需重新載入視窗 |
+| `legacyJavaScriptToolkit.enableInlineHtmlHighlight` | `true` | Inline HTML 高亮偏好；TextMate grammar 由 VS Code 靜態載入，要完全停用需停用此擴充套件 |
 | `legacyJavaScriptToolkit.enableNavigation` | `true` | 啟用 function Definition 與 Hover Provider |
 | `legacyJavaScriptToolkit.enableCssClassNavigation` | `true` | 啟用 HTML、JSP、JavaScript、TypeScript 的 CSS class Definition 與 Hover |
 | `legacyJavaScriptToolkit.promptCreateJsconfig` | `true` | 符合條件時詢問建立 jsconfig |
@@ -203,7 +208,7 @@ TextMate grammar contribution 目前無法由 extension runtime 動態卸載；�
 從 VSIX 安裝：
 
 ```bash
-code --install-extension legacy-javascript-toolkit-0.0.7.vsix
+code --install-extension artifacts/legacy-javascript-toolkit-0.0.9.vsix
 ```
 
 也可以在 VS Code 的 Extensions 檢視中，使用 `Install from VSIX...`。
@@ -229,7 +234,7 @@ npm run watch
 npm run package
 ```
 
-成功後會在專案根目錄產生 `legacy-javascript-toolkit-0.0.7.vsix`。
+成功後會在 `artifacts/` 目錄產生 `artifacts/legacy-javascript-toolkit-0.0.9.vsix`。
 
 ## 已知限制
 

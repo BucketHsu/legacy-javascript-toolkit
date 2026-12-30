@@ -18,6 +18,8 @@ Version 0.0.6 discovers shared frontend assets managed by a Maven parent POM, im
 
 Version 0.0.7 adds CSS class navigation from HTML, JSP, inline HTML, and common JavaScript DOM APIs to CSS definitions in the workspace or Maven dependency JARs.
 
+Version 0.0.9 fixes `target/classes` duplicate indexing and incremental watcher bugs, adds JSP contextPath / `<c:url>` / parameterized Thymeleaf / jQuery class API / `html +=` support, trims the VSIX package size, and fixes TypeScript 7 compilation plus CI test execution.
+
 ## Suitable projects
 
 - Spring Boot static resources
@@ -57,7 +59,7 @@ Changed files receive a debounced incremental update. Use `Rebuild JavaScript an
 
 Ctrl+Click, Go to Definition, Peek Definition, and Hover are available for class names in HTML, JSP, and inline HTML in JavaScript or TypeScript. The index includes project CSS, `target/classes` resources, and CSS referenced through static `href` or Thymeleaf `th:href` paths from Maven dependencies.
 
-Supported JavaScript patterns include `classList.add/remove/toggle/contains/replace`, `setAttribute("class", ...)`, `getElementsByClassName`, `querySelector`, `querySelectorAll`, `matches`, `closest`, and jQuery selectors. Ordinary strings are ignored to reduce false positives. Dynamic JSP or JavaScript-generated class names are best-effort only.
+Supported JavaScript patterns include `classList.add/remove/toggle/contains/replace`, `setAttribute("class", ...)`, `className =`/`+=`, jQuery `addClass/removeClass/toggleClass/hasClass`, `getElementsByClassName`, `querySelector`, `querySelectorAll`, `matches`, `closest`, `$`, and `jQuery` selectors, plus multi-line attributes/calls and Thymeleaf `th:class`/`th:classappend`. Ordinary strings are ignored to reduce false positives. Dynamic JSP or JavaScript-generated class names are best-effort only.
 
 ## jsconfig.json assistance
 
@@ -106,7 +108,7 @@ VS Code loads TextMate contributions statically, so the grammar cannot currently
 ## Installation
 
 ```bash
-code --install-extension legacy-javascript-toolkit-0.0.7.vsix
+code --install-extension artifacts/legacy-javascript-toolkit-0.0.9.vsix
 ```
 
 You can also use `Install from VSIX...` in the Extensions view.
@@ -128,6 +130,8 @@ Press `F5` in VS Code to launch an Extension Development Host.
 ```bash
 npm run package
 ```
+
+The packaged file is written to `artifacts/legacy-javascript-toolkit-0.0.9.vsix`.
 
 ## Known limitations
 

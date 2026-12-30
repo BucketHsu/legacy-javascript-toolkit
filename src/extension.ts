@@ -125,10 +125,11 @@ async function showIndexStatus(
   const status = indexer.getStatus();
   const cssStatus = cssClassIndexer.getStatus();
   const folders = vscode.workspace.workspaceFolders ?? [];
-  const jsconfigStates = await Promise.all(
+  const configStates = await Promise.all(
     folders.map(async (folder) => ({
       name: folder.name,
-      exists: await exists(vscode.Uri.joinPath(folder.uri, "jsconfig.json"))
+      jsconfig: await exists(vscode.Uri.joinPath(folder.uri, "jsconfig.json")),
+      tsconfig: await exists(vscode.Uri.joinPath(folder.uri, "tsconfig.json"))
     }))
   );
   const lines = [
@@ -136,12 +137,14 @@ async function showIndexStatus(
     `JS files count：${status.jsFilesCount}`,
     `Functions count：${status.functionsCount}`,
     `WebJar files count：${status.webjarFilesCount}`,
+    `JS last indexed time：${status.lastIndexedTime?.toLocaleString() ?? "尚未建立索引"}`,
+    `JS index state：${status.indexing ? "建立中" : "待命"}${status.truncated ? "（已達檔案上限）" : ""}`,
     `CSS files count：${cssStatus.cssFilesCount}`,
     `CSS classes count：${cssStatus.classesCount}`,
     `Dependency CSS files count：${cssStatus.dependencyFilesCount}`,
-    `Last indexed time：${status.lastIndexedTime?.toLocaleString() ?? "尚未建立索引"}`,
-    `Index state：${status.indexing ? "建立中" : "待命"}${status.truncated ? "（已達檔案上限）" : ""}`,
-    `jsconfig.json：${jsconfigStates.length === 0 ? "不適用" : jsconfigStates.map((item) => `${item.name}=${item.exists ? "有" : "無"}`).join(", ")}`
+    `CSS last indexed time：${cssStatus.lastIndexedTime?.toLocaleString() ?? "尚未建立索引"}`,
+    `CSS index state：${cssStatus.indexing ? "建立中" : "待命"}${cssStatus.truncated ? "（已達檔案上限）" : ""}`,
+    `jsconfig / tsconfig：${configStates.length === 0 ? "不適用" : configStates.map((item) => `${item.name}(jsconfig=${item.jsconfig ? "有" : "無"}, tsconfig=${item.tsconfig ? "有" : "無"})`).join(", ")}`
   ];
   output.appendLine("");
   output.appendLine("JavaScript and CSS Index Status");

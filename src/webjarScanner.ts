@@ -3,6 +3,13 @@ import * as path from "node:path";
 import AdmZip from "adm-zip";
 import * as vscode from "vscode";
 import { MavenArtifact, MavenDependencyResolver } from "./mavenDependencyResolver";
+import {
+  getTargetSourceCandidate,
+  isResourceArtifactId,
+  messageOf,
+  normalizeFsPath,
+  resourcePathMatches
+} from "./utils";
 
 const TARGET_EXCLUDE = "{**/node_modules/**,**/dist/**,**/build/**,**/.git/**}";
 const MAX_WEBJAR_FILE_SIZE = 2 * 1024 * 1024;
@@ -37,15 +44,20 @@ export class WebjarScanner {
     this.mavenResolver = new MavenDependencyResolver(output);
   }
 
-  public async scan(maxFiles: number, requestedPaths: ReadonlySet<string> = new Set()): Promise<WebjarFile[]> {
-    return this.scanResources("js", maxFiles, requestedPaths);
+  public async scan(
+    maxFiles: number,
+    requestedPaths: ReadonlySet<string> = new Set(),
+    existingProjectPaths: ReadonlySet<string> = new Set()
+  ): Promise<WebjarFile[]> {
+    return this.scanResources("js", maxFiles, requestedPaths, existingProjectPaths);
   }
 
   public async scanStylesheets(
     maxFiles: number,
-    requestedPaths: ReadonlySet<string> = new Set()
+    requestedPaths: ReadonlySet<string> = new Set(),
+    existingProjectPaths: ReadonlySet<string> = new Set()
   ): Promise<WebjarFile[]> {
-    return this.scanResources("css", maxFiles, requestedPaths);
+    return this.scanResources("css", maxFiles, requestedPaths, existingProjectPaths);
   }
 
   public resetCache(): void {
@@ -55,11 +67,12 @@ export class WebjarScanner {
   private async scanResources(
     extension: "js" | "css",
     maxFiles: number,
-    requestedPaths: ReadonlySet<string>
+    requestedPaths: ReadonlySet<string>,
+    existingProjectPaths: ReadonlySet<string>
   ): Promise<WebjarFile[]> {
     if (maxFiles <= 0) return [];
     const files = new Map<string, WebjarFile>();
-    await this.scanTargetOutput(files, maxFiles, extension);
+    await this.scanTargetOutput(files, maxFiles, extension, existingProjectPaths);
     if (files.size >= maxFiles) {
       return [...files.values()];
     }
@@ -71,17 +84,29 @@ export class WebjarScanner {
 
     this.artifactResolution ??= this.mavenResolver.resolveWorkspaceArtifacts();
     const { artifacts } = await this.artifactResolution;
-    for (const artifact of artifacts) {
-      if (files.size >= maxFiles) {
-        break;
+    const jarFiles = new Map<string, WebjarFile>();
+    const scanPass = async (filterRequested: ReadonlySet<string>): Promise<void> => {
+      for (const artifact of artifacts) {
+        if (files.size + jarFiles.size >= maxFiles) {
+          break;
+        }
+        try {
+          await this.scanArtifact(artifact, jarFiles, maxFiles - files.size, filterRequested, extension);
+        } catch (error) {
+          this.output.appendLine(
+            `警告：無法掃描 Maven dependency ${artifact.groupId}:${artifact.artifactId}:${artifact.version}（${messageOf(error)}）`
+          );
+        }
       }
-      try {
-        await this.scanArtifact(artifact, files, maxFiles, requestedPaths, extension);
-      } catch (error) {
-        this.output.appendLine(
-          `警告：無法掃描 Maven dependency ${artifact.groupId}:${artifact.artifactId}:${artifact.version}（${messageOf(error)}）`
-        );
-      }
+    };
+
+    await scanPass(requestedPaths);
+    // Avoid losing all JS dependency assets when one unresolved static script path exists.
+    if (extension === "js" && requestedPaths.size > 0 && jarFiles.size === 0 && files.size < maxFiles) {
+      await scanPass(new Set());
+    }
+    for (const [key, value] of jarFiles) {
+      files.set(key, value);
     }
     return [...files.values()];
   }
@@ -89,8 +114,10 @@ export class WebjarScanner {
   private async scanTargetOutput(
     files: Map<string, WebjarFile>,
     maxFiles: number,
-    extension: "js" | "css"
+    extension: "js" | "css",
+    existingProjectPaths: ReadonlySet<string>
   ): Promise<void> {
+    const normalizedProjectPaths = new Set([...existingProjectPaths].map(normalizeFsPath));
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
       for (const glob of targetResourceGlobs(extension)) {
         const matches = await vscode.workspace.findFiles(
@@ -99,6 +126,10 @@ export class WebjarScanner {
           maxFiles - files.size
         );
         for (const uri of matches) {
+          const sourceCandidate = getTargetSourceCandidate(uri.fsPath);
+          if (sourceCandidate && normalizedProjectPaths.has(sourceCandidate)) {
+            continue;
+          }
           const webjarPath = toPublicResourcePath(uri.path);
           files.set(uri.toString(), { uri, webjarPath });
         }
@@ -116,6 +147,7 @@ export class WebjarScanner {
   ): Promise<void> {
     const requested = [...requestedPaths];
     if (requested.length > 0 && !shouldInspectArtifact(artifact, requested)) return;
+    if (requested.length === 0 && !isResourceArtifact(artifact)) return;
     const stat = await fs.stat(artifact.jarPath);
     if (stat.size > MAX_DEPENDENCY_JAR_SIZE) {
       this.output.appendLine(`警告：略過超過 100 MB 的 Maven dependency JAR：${artifact.jarPath}`);
@@ -148,8 +180,10 @@ export class WebjarScanner {
         artifact.version,
         ...resource.publicPath.split("/")
       );
-      await vscode.workspace.fs.createDirectory(cacheUri.with({ path: path.posix.dirname(cacheUri.path) }));
-      await vscode.workspace.fs.writeFile(cacheUri, entry.getData());
+      if (!(await isFreshCacheFile(cacheUri.fsPath, entry.header.size, stat.mtimeMs))) {
+        await vscode.workspace.fs.createDirectory(cacheUri.with({ path: path.posix.dirname(cacheUri.path) }));
+        await vscode.workspace.fs.writeFile(cacheUri, entry.getData());
+      }
       files.set(cacheUri.toString(), { uri: cacheUri, webjarPath: resource.publicPath });
     }
   }
@@ -164,28 +198,32 @@ function targetResourceGlobs(extension: "js" | "css"): string[] {
   ];
 }
 
+function isResourceArtifact(artifact: MavenArtifact): boolean {
+  return artifact.groupId === "org.webjars" ||
+    artifact.groupId === "org.webjars.npm" ||
+    isResourceArtifactId(artifact.artifactId);
+}
+
 function shouldInspectArtifact(artifact: MavenArtifact, requestedPaths: string[]): boolean {
   if (artifact.groupId === "org.webjars" || artifact.groupId === "org.webjars.npm") {
     return requestedPaths.some((requestedPath) => {
       const parts = requestedPath.replace(/^\/+/, "").split("/");
-      return parts[0] === "webjars" && parts[1]?.toLowerCase() === artifact.artifactId.toLowerCase();
+      return parts[0].toLowerCase() === "webjars" && parts[1]?.toLowerCase() === artifact.artifactId.toLowerCase();
     });
   }
   const needsClasspathResource = requestedPaths.some((requestedPath) =>
-    !requestedPath.replace(/^\/+/, "").startsWith("webjars/")
+    !requestedPath.replace(/^\/+/, "").toLowerCase().startsWith("webjars/")
   );
-  return needsClasspathResource &&
-    /(?:^|[-_.])(frontend|webapp|assets|static|ui|react|theme)(?:[-_.]|$)/i.test(artifact.artifactId);
+  return needsClasspathResource && isResourceArtifactId(artifact.artifactId);
 }
 
-function resourcePathMatches(requestedPath: string, candidatePath: string): boolean {
-  const requested = requestedPath.replace(/^\/+/, "").split("/");
-  const candidate = candidatePath.replace(/^\/+/, "").split("/");
-  if (requested.join("/") === candidate.join("/")) return true;
-  if (requested[0] !== "webjars" || candidate[0] !== "webjars" || requested[1] !== candidate[1]) {
+async function isFreshCacheFile(filePath: string, expectedSize: number, jarMtimeMs: number): Promise<boolean> {
+  try {
+    const stat = await fs.stat(filePath);
+    return stat.size === expectedSize && stat.mtimeMs >= jarMtimeMs;
+  } catch {
     return false;
   }
-  return candidate.slice(-(requested.length - 2)).join("/") === requested.slice(2).join("/");
 }
 
 export function parseWebjarDependencies(xml: string): WebjarDependency[] {
@@ -237,7 +275,7 @@ export function getDependencyResourcePath(entryName: string): { publicPath: stri
   for (const root of RESOURCE_ROOTS) {
     if (!entryName.startsWith(root)) continue;
     const relative = entryName.slice(root.length);
-    if (!relative || relative.includes("..")) return undefined;
+    if (!relative || relative.startsWith("/") || relative.split("/").includes("..")) return undefined;
     return {
       publicPath: root === "META-INF/resources/webjars/" ? `webjars/${relative}` : relative
     };
@@ -260,8 +298,4 @@ function toPublicResourcePath(value: string): string {
     return marker.includes("/webjars/") ? `webjars/${relative}` : relative;
   }
   return normalized;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

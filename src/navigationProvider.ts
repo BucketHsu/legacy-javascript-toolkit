@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { JavaScriptIndexer } from "./javascriptIndexer";
+import { isClassAttributeAt } from "./utils";
 
 export class NavigationProvider implements vscode.DefinitionProvider {
   public constructor(private readonly indexer: JavaScriptIndexer) {}
@@ -12,7 +13,7 @@ export class NavigationProvider implements vscode.DefinitionProvider {
       return undefined;
     }
     const symbol = symbolAt(document, position);
-    if (!symbol) {
+    if (!symbol || !isLikelyFunctionCallContext(document, position, symbol)) {
       return undefined;
     }
     const definitions = this.indexer.findDefinitions(symbol.name, symbol.fullName, document.uri);
@@ -53,4 +54,33 @@ export function symbolAt(
     fullName,
     range: new vscode.Range(position.line, Math.max(0, startCharacter), position.line, wordRange.end.character)
   };
+}
+
+export function isLikelyFunctionCallContext(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+  symbol: DocumentSymbolReference
+): boolean {
+  const line = document.lineAt(position.line).text;
+  const start = symbol.range.start.character;
+  const end = symbol.range.end.character;
+  if (isClassAttributeAt(line, start, end)) {
+    return false;
+  }
+  const before = line.slice(0, start);
+  const languageId = document.languageId;
+  if (languageId === "html" || languageId === "jsp") {
+    if (before.lastIndexOf("<!--") > before.lastIndexOf("-->")) {
+      return false;
+    }
+    if (/<\/?$/.test(before)) {
+      return false;
+    }
+    return true;
+  }
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+    return false;
+  }
+  return true;
 }

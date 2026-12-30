@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { FunctionDefinition, JavaScriptIndexer } from "./javascriptIndexer";
-import { symbolAt } from "./navigationProvider";
+import { isLikelyFunctionCallContext, symbolAt } from "./navigationProvider";
 
 export class JSDocHoverProvider implements vscode.HoverProvider {
   public constructor(private readonly indexer: JavaScriptIndexer) {}
@@ -13,7 +13,7 @@ export class JSDocHoverProvider implements vscode.HoverProvider {
       return undefined;
     }
     const symbol = symbolAt(document, position);
-    if (!symbol) {
+    if (!symbol || !isLikelyFunctionCallContext(document, position, symbol)) {
       return undefined;
     }
     const definitions = this.indexer.findDefinitions(symbol.name, symbol.fullName, document.uri);

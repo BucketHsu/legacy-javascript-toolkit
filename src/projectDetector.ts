@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-const JAVA_MARKER_FILES = ["pom.xml", "build.gradle"];
+const JAVA_MARKER_FILES = ["pom.xml", "build.gradle", "build.gradle.kts"];
 const WEB_DIRECTORIES = [
   "src/main/webapp",
   "src/main/resources/static",
